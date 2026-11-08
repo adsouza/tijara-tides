@@ -1,0 +1,13 @@
+Generator: built-in image_gen tool
+Reference: src-tauri/icons/cargo-ship-v2/source.png
+Delivery: resized proportionally to exactly 1280x640 using sips.
+
+Use case: ads-marketing
+Asset type: GitHub repository social preview for Tijara Tides.
+Primary request: Create a polished 1280×640 pixel landscape banner (exact 2:1 aspect ratio) based closely on the supplied existing app icon.
+Input image 1: brand/style reference, not an object to put inside the image. Preserve the distinctive white modern container ship with turquoise stacked shipping containers, sweeping curling aqua waves, deep midnight navy background and clean dimensional illustration style.
+Composition: Full-bleed rectangular navy ocean background, no rounded-square app-icon frame. Place the ship and expressive waves in the right half, with the bow pointing right, and let the wave shapes flow across the lower portion. Give the left half generous calm navy negative space for beautiful highly legible typography. Balance the illustration and typography, keeping all important elements inside a 55px safe margin. The white ship should remain fully recognizable and look like the same ship from the reference, with simplified crisp details.
+Text verbatim: "Tijara Tides" as a large confident white title on two lines in a sophisticated bold modern sans-serif. Under it, small clean pale aqua type: "A multiplayer maritime trading game". No other text.
+Style/medium: Premium game brand illustration, crisp sculpted vector-like forms with restrained smooth shading, faithful to the reference icon, beautifully composed at thumbnail scale.
+Palette: Deep midnight navy, ocean blue, luminous turquoise, seafoam, white. Strong contrast, no extra colors.
+Constraints: 1280×640px, opaque background, no watermark, no GitHub logo, no badges, no UI mockup, no generic extra objects, no ships with sails, no people. Render the text exactly.

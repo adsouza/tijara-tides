@@ -1,5 +1,7 @@
 # Tijara Tides
 
+![Tijara Tides — a multiplayer maritime trading game](.github/social-preview.png)
+
 A multiplayer marine cargo trading game built with Elixir, OTP, Phoenix LiveView,
 and Tailwind CSS. The first playable milestone includes invitation-based accounts,
 persistent companies, four starter fleets, manual trading, timed voyages, and a
