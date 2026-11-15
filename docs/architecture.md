@@ -112,8 +112,9 @@ clients reconnect. Storage failure leaves gameplay unavailable and `/statusz`
 unhealthy; restart after repairing the failure. Configured storage is migrated before the supervision tree starts; migration
 failure prevents startup.
 
-See [implementation scope](IMPLEMENTATION.md) and
-[database operations](database.md) for playtest rules and verification.
+See [implementation scope](IMPLEMENTATION.md) for playtest rules and
+verification gates, and [database operations](database.md) for storage,
+configuration and operator commands.
 
 ## Runtime and deployment choices
 

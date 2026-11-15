@@ -507,11 +507,13 @@ regional view hides the strips in CSS; the highlight remains.
 Financial events use an append-only double-entry ledger. Historical capital
 grants, purchases, sales and cost of goods, handling, cleaning, canal fees, fuel
 reservations/consumption, crew costs/arrears, and spoilage post atomically with
-state changes and receipts. Company summaries reconcile with ledger balances;
-startup also verifies those balances against historical entries. Existing
-playtest companies receive explicit opening entries rather than fabricated
-history. Loan, bankruptcy and luxury-auction accounting are implemented; a raw
-ledger-history UI remains deferred. Explicit [journal
+state changes and receipts. Company summaries reconcile with ledger balances.
+Startup and recovery reconcile all current assets and obligations against those
+balances without scanning historical entries; the explicit [full ledger
+audit](database.md#full-ledger-audit) compares the history. Existing playtest
+companies receive explicit opening entries rather than fabricated history. Loan,
+bankruptcy and luxury-auction accounting are implemented; a raw ledger-history
+UI remains deferred. Explicit [journal
 compaction](database.md#journal-compaction) rolls per-tick accruals into daily
 rows with the same totals.
 
