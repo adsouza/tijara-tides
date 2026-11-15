@@ -63,20 +63,22 @@ references. `GameRows` maps these records to the pure domain model. Each
 transaction locks the world row, verifies the owner epoch, writes changed
 columns and batches, and records the account/request fingerprint and result.
 Only variable command-result receipts retain JSONB. Pure domain operations emit
-balanced journal events and new lot identities alongside state changes. The
-same transaction persists these, verifies ledger reconciliation, and writes the
+balanced journal events and new lot identities alongside state changes. The same
+transaction persists these, verifies ledger reconciliation, and writes the
 receipt. Pending events are cleared after commit; historical journals and lot
 lineage stay in PostgreSQL rather than accumulating in world-process memory.
 Startup reconciles every company's current assets and obligations against stored
-ledger balances before serving gameplay. These balances are maintained atomically
-by journal posting; startup does not rescan historical entries. Full historical
-comparison is explicit maintenance. The active identity cache omits expired
-sessions and completed invitation/email history; lifecycle commands restore
-relevant durable records through the command-store port for retries.
-A superseded process cannot commit. Same-request retries replay the committed
-result; a changed payload under the same request ID is rejected. Publication and
-acknowledgement follow commit. Keep one server instance; fencing is overlap
-protection, not a multi-instance availability mechanism.
+ledger balances before serving gameplay. These balances are maintained
+atomically by journal posting; startup does not rescan historical entries. Full
+historical comparison is explicit maintenance, as is journal compaction, which
+rolls per-tick accruals into daily rows with unchanged per-account totals. The
+active identity cache omits expired sessions and completed invitation/email
+history; lifecycle commands restore relevant durable records through the
+command-store port for retries. A superseded process cannot commit. Same-request
+retries replay the committed result; a changed payload under the same request ID
+is rejected. Publication and acknowledgement follow commit. Keep one server
+instance; fencing is overlap protection, not a multi-instance availability
+mechanism.
 
 Accounts outlive browser connections. Invitations are single-use and only their
 hashes are stored. A signed, HTTP-only cookie carries an opaque random device

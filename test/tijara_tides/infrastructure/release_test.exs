@@ -15,6 +15,7 @@ defmodule TijaraTides.ReleaseTest do
     for operation <- [
           &TijaraTides.Release.check_database/0,
           &TijaraTides.Release.audit_ledger/0,
+          fn -> TijaraTides.Release.compact_journal(apply: true) end,
           &TijaraTides.Release.migrate/0,
           &TijaraTides.Release.seed/0,
           fn -> TijaraTides.Release.grant_invitations({:account, "a"}, 1, "grant") end,
@@ -134,6 +135,29 @@ defmodule TijaraTides.ReleaseTest do
         ] do
       {output, status} =
         System.cmd("mix", command ++ args ++ extra, env: env, stderr_to_stdout: true)
+
+      assert status != 0
+      assert output =~ "Usage:"
+      refute output =~ "Game storage is not configured"
+    end
+  end
+
+  test "compaction script accepts only --apply and checks the target before startup" do
+    env = [{"MIX_ENV", "test"}, {"DATABASE_URL", nil}, {"TIJARA_LOCAL_DB_PORT", nil}]
+    command = ["run", "--no-compile", "--no-start", "scripts/compact-journal.exs"]
+
+    for arguments <- [[], ["--"], ["--apply"], ["--", "--apply"]] do
+      {output, status} =
+        System.cmd("mix", command ++ arguments, env: env, stderr_to_stdout: true)
+
+      assert status != 0
+      assert output =~ "Game storage is not configured"
+      refute output =~ "Usage:"
+    end
+
+    for arguments <- [["--", "--apply", "--apply"], ["--", "--force"], ["--", "apply"]] do
+      {output, status} =
+        System.cmd("mix", command ++ arguments, env: env, stderr_to_stdout: true)
 
       assert status != 0
       assert output =~ "Usage:"

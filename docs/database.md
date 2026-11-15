@@ -214,10 +214,11 @@ grants, purchases, sales and cost of goods, handling, cleaning, canal fees, fuel
 reservations/consumption, crew costs/arrears, and spoilage post atomically with
 state changes and receipts. Company summaries reconcile with ledger balances.
 Startup and recovery reconcile all current assets and obligations against those
-balances, without scanning historical entries. Existing playtest companies
-receive explicit opening entries rather than fabricated history. Loan and
-bankruptcy accounting is implemented; auctions and a raw ledger-history UI
-remain deferred.
+balances, without scanning historical entries. Explicit [journal
+compaction](#journal-compaction) can roll per-tick accruals into daily rows with
+the same totals. Existing playtest companies receive explicit opening entries
+rather than fabricated history. Loan and bankruptcy accounting is implemented;
+auctions and a raw ledger-history UI remain deferred.
 
 ### Operator invitation grants
 
@@ -356,6 +357,74 @@ Cargo-lot IDs survive transfers and FIFO reordering. Partial purchases and sales
 split the source into child lots whose immutable parent link preserves lineage.
 Consumed and spoiled identities remain in the database. The counter and all
 new identities participate in the same transaction as holdings and accounting.
+
+### Journal compaction
+
+Ticks post depreciation, operating costs, loan interest and warehouse rent for
+every ship, loan and lease, roughly every three seconds of active world time.
+These accruals carry no request ID and dominate the journal: on 15 November 2026
+they were 1,477,616 of 1,478,310 transactions and nearly all of an 866 MB Neon
+database, growing about 20 MB per active hour with 15 ships. Nothing at runtime
+reads journal history; stored balances provide current totals, and only the
+[full ledger audit](#full-ledger-audit) sums the history.
+
+Compaction replaces each company's request-less `ship_depreciation`,
+`operations`, `loan_interest` and `warehouse_rent` postings with one sealed
+transaction per kind, ship, good and active-world day. It keeps the group's
+largest ID, clock and revision and the nonzero sum of each account. Lines that
+net to zero are dropped, and a group left with none disappears. A day divides
+the seven-day report quarter, so no rollup spans a report period. Every other
+posting, including an accrual kind that carries a request ID, is kept verbatim
+with its ID. Per-account totals are unchanged and stored balances are not
+written. Running it again merges newer accruals into the same daily rows.
+
+The command is one transaction. It takes the world-claim lock, fences the current
+owner as other standalone maintenance does, and locks both journal tables. It
+truncates them and reinserts the kept and rolled-up rows with only the two
+insert-time guards lifted, then checks deferred keys and restores the guards.
+The full audit and a shape check (every transaction sealed, with at least two
+lines summing to zero) must pass before commit. Any failure rolls everything
+back, so a history that already disagrees with stored balances is refused.
+TRUNCATE frees the old files at commit; unlike DELETE it writes no per-row WAL
+to Neon's restore history and needs no `VACUUM FULL`. The identity sequence is
+not restarted, so new postings continue above every retained ID. TRUNCATE is not
+MVCC-safe: an audit whose snapshot predates the commit would read the rewritten
+tables as empty and report a mismatch, so never run the two at the same time.
+
+Without `--apply` the whole rewrite, audit included, runs and is rolled back.
+Render Free has no shell, so run it from a checkout with the intended
+`DATABASE_URL`:
+
+1. Suspend the Render service. A running owner would wait on the world row the
+   fence locks, and its commits would time out; once fenced, it stays
+   unavailable until it restarts.
+2. Run `mix run --no-start scripts/audit_ledger.exs`. Compaction refuses a
+   history that already disagrees with the same message as its own failure;
+   auditing first tells the two apart.
+3. Keep a way back. Creating a Neon branch just before applying gives an instant
+   rollback point; delete it afterwards, because it retains the old pages and
+   their storage. For a durable archive of the per-tick detail, `pg_dump -Fc
+   --no-owner --no-acl -f journal-YYYY-MM-DD.dump "$DATABASE_URL"`; restore it
+   whole into an empty scratch database to read it.
+4. Run the dry run, then apply:
+
+   ```sh
+   mix run --no-start scripts/compact-journal.exs
+   mix run --no-start scripts/compact-journal.exs -- --apply
+   ```
+
+5. Resume the service; startup claims a new epoch.
+
+Each run prints the target and one line of transaction and entry counts before
+and after. If the connection drops while applying, the outcome is unknown but
+consistent either way: run the dry run again, and before and after counts that
+nearly match mean the rewrite committed. On a local copy of the
+1.48M-transaction database, the dry run and the apply each took about 12
+seconds, most of it aggregating every accrual line; the transaction budget is
+ten minutes. The release equivalent is `bin/tijara_tides eval
+'TijaraTides.Release.compact_journal(apply: true)'`, with the normal server
+stopped. Compaction treats the storage symptom only: the tick still posts every
+accrual, so the journal grows back at the same rate.
 
 ### Playable company finance
 

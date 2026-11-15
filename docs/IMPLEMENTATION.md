@@ -504,14 +504,16 @@ regional view hides the strips in CSS; the highlight remains.
 
 ## Accounting and lot foundations
 
-Financial events use an append-only double-entry ledger. Historical capital grants,
-purchases, sales and cost of goods, handling, cleaning, canal fees, fuel
+Financial events use an append-only double-entry ledger. Historical capital
+grants, purchases, sales and cost of goods, handling, cleaning, canal fees, fuel
 reservations/consumption, crew costs/arrears, and spoilage post atomically with
 state changes and receipts. Company summaries reconcile with ledger balances;
 startup also verifies those balances against historical entries. Existing
 playtest companies receive explicit opening entries rather than fabricated
 history. Loan, bankruptcy and luxury-auction accounting are implemented; a raw
-ledger-history UI remains deferred.
+ledger-history UI remains deferred. Explicit [journal
+compaction](database.md#journal-compaction) rolls per-tick accruals into daily
+rows with the same totals.
 
 Cargo-lot IDs survive transfers and FIFO reordering. Partial purchases and sales
 split the source into child lots whose immutable parent link preserves lineage.

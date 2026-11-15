@@ -1,9 +1,17 @@
 defmodule TijaraTides.Infrastructure.Persistence.GameStore do
   @moduledoc "Atomic changed-entity writes, durable command receipts and world-owner fencing."
-  alias TijaraTides.Infrastructure.Persistence.{Repo, GameRows, FinancialLedger}
+  alias TijaraTides.Infrastructure.Persistence.{
+    Repo,
+    GameRows,
+    FinancialLedger,
+    JournalCompaction
+  }
 
   @doc "Explicit read-only historical audit; never claims or fences the world."
   def audit(repo \\ Repo), do: FinancialLedger.audit_all(repo)
+
+  @doc "Maintenance rollup of per-tick accrual history; fences the world, and is a dry run unless `apply: true`."
+  def compact_journal(repo \\ Repo, opts), do: JournalCompaction.run(repo, opts)
 
   def claim(repo \\ Repo, world_id \\ "ocean", opts \\ []) do
     repo.transaction(fn ->

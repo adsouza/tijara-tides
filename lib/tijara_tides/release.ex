@@ -61,6 +61,33 @@ defmodule TijaraTides.Release do
     :ok
   end
 
+  @doc """
+  Roll per-tick accrual postings into daily journal rows, keeping every other posting.
+
+  A dry run unless `apply: true`. Stop the normal server first: compaction fences the
+  current owner, which must then restart.
+  """
+  def compact_journal(opts \\ []) do
+    with_repo("Journal compaction", &compact_journal_repo(&1, opts))
+  end
+
+  @doc false
+  def compact_journal_repo(repo, opts) do
+    {:ok, s} = GameStore.compact_journal(repo, opts)
+
+    counts =
+      "#{s.transactions_before} transactions (#{s.entries_before} entries) " <>
+        "#{if s.applied, do: "became", else: "would become"} #{s.transactions_after} " <>
+        "(#{s.entries_after}); #{s.compacted_transactions} accruals into #{s.rollups} daily rows, " <>
+        "#{s.kept_transactions} other postings kept, #{s.worlds} world(s)."
+
+    if s.applied,
+      do: IO.puts("Journal compaction applied: #{counts} Ledger audit passed."),
+      else: IO.puts("Journal compaction dry run: #{counts} Ledger audit passed. No data changed.")
+
+    s
+  end
+
   @doc "Create a launch invitation with the normal server stopped. Call via eval or mix run --no-start."
   def seed do
     prepare_target("Launch invitation")
