@@ -1126,11 +1126,7 @@ defmodule TijaraTides.Infrastructure.GamePersistenceTest do
     before = :sys.get_state(c.server).game
     assert :ok == FinancialLedger.audit(Repo, c.world_id)
 
-    assert [[amount]] =
-             Repo.query!(
-               "SELECT sum(balance_cents)::bigint FROM game_ledger_balances WHERE world_id=$1 AND account_code='maintenance_expense'",
-               [c.world_id]
-             ).rows
+    amount = ledger_total(c.world_id, "maintenance_expense")
 
     assert is_integer(amount) and amount > 0
 
@@ -1146,19 +1142,11 @@ defmodule TijaraTides.Infrastructure.GamePersistenceTest do
     assert restored.entities["companies"] == before.entities["companies"]
     :sys.replace_state(c.server, &%{&1 | game: restored})
 
-    assert [[^amount]] =
-             Repo.query!(
-               "SELECT sum(balance_cents)::bigint FROM game_ledger_balances WHERE world_id=$1 AND account_code='maintenance_expense'",
-               [c.world_id]
-             ).rows
+    assert ledger_total(c.world_id, "maintenance_expense") == amount
 
     advance(c.server, 86_400_000)
 
-    assert [[later]] =
-             Repo.query!(
-               "SELECT sum(balance_cents)::bigint FROM game_ledger_balances WHERE world_id=$1 AND account_code='maintenance_expense'",
-               [c.world_id]
-             ).rows
+    later = ledger_total(c.world_id, "maintenance_expense")
 
     assert later > amount
     assert :ok == FinancialLedger.audit(Repo, c.world_id)
@@ -7279,6 +7267,17 @@ defmodule TijaraTides.Infrastructure.GamePersistenceTest do
       assert GameServer.readiness(server) == :ready
       await_fleet_delivery(server, token, port, remaining - 1)
     end
+  end
+
+  # The ledger position: stored balances plus accruals still buffered for their day.
+  defp ledger_total(world, account) do
+    [[total]] =
+      Repo.query!(
+        "SELECT sum(amount)::bigint FROM (SELECT balance_cents AS amount FROM game_ledger_balances WHERE world_id=$1 AND account_code=$2 UNION ALL SELECT amount_cents FROM game_journal_accruals WHERE world_id=$1 AND account_code=$2) p",
+        [world, account]
+      ).rows
+
+    total
   end
 
   defp advance(server, ms) do

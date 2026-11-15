@@ -1,6 +1,7 @@
 defmodule TijaraTides.Infrastructure.Persistence.JournalCompactionTest do
   use ExUnit.Case, async: false
   @moduletag :game_database
+  alias TijaraTides.JournalFixture
   alias TijaraTides.SqlReplay, as: Sql
   alias TijaraTides.Infrastructure.GameServer
   alias TijaraTides.Infrastructure.Persistence.{Repo, GameStore, FinancialLedger}
@@ -13,22 +14,7 @@ defmodule TijaraTides.Infrastructure.Persistence.JournalCompactionTest do
 
   setup do
     # Compaction rewrites the journal of every world, so each test owns a whole DB.
-    port = System.fetch_env!("TIJARA_TEST_DB_PORT") |> String.to_integer()
-    database = "compact_" <> String.replace(Ecto.UUID.generate(), "-", "")
-    config = [hostname: "127.0.0.1", port: port, username: "postgres"]
-    {:ok, admin} = Postgrex.start_link(config ++ [database: "postgres"])
-    Postgrex.query!(admin, "CREATE DATABASE #{database}", [])
-    GenServer.stop(admin)
-    start_supervised!({Repo, config ++ [database: database, pool_size: 4]})
-    Ecto.Migrator.run(Repo, TijaraTides.TestMigrations.all(), :up, all: true, log: false)
-
-    on_exit(fn ->
-      {:ok, admin} = Postgrex.start_link(config ++ [database: "postgres"])
-      Postgrex.query!(admin, "DROP DATABASE #{database} WITH (FORCE)", [])
-      GenServer.stop(admin)
-    end)
-
-    :ok
+    JournalFixture.own_database("compact_")
   end
 
   test "rolls request-less accruals into one row per company, kind, ship, good and world day" do
@@ -99,7 +85,10 @@ defmodule TijaraTides.Infrastructure.Persistence.JournalCompactionTest do
 
       c = Sql.restart(c)
       top = journal() |> elem(0) |> Enum.map(&hd/1) |> Enum.max()
-      Sql.advance(c.server, 6 * @hour)
+      # Two days: the first tick may only fill a new day's buffer, and the second
+      # closes that day and appends journal rows above `top`.
+      Sql.advance(c.server, 24 * @hour)
+      Sql.advance(c.server, 24 * @hour)
       {after_txs, _} = journal()
       assert Enum.any?(after_txs, fn [id | _] -> id > top end)
       assert {:ok, 1} = FinancialLedger.audit_all(Repo)
@@ -112,7 +101,7 @@ defmodule TijaraTides.Infrastructure.Persistence.JournalCompactionTest do
         # Matching NULL-ship postings in each world: only world equality separates them.
         for c <- [first, second] do
           c = Sql.company(c)
-          for _ <- 1..2, do: Sql.advance(c.server, 6 * @hour)
+          for _ <- 1..2, do: JournalFixture.legacy_tick(c, 6 * @hour)
 
           next =
             CompanyFinanceWorld.post(:sys.get_state(c.server).game, c.company, "loan_interest", [
@@ -120,7 +109,7 @@ defmodule TijaraTides.Infrastructure.Persistence.JournalCompactionTest do
               {"cash_available", -300}
             ])
 
-          Sql.persist(c, next)
+          JournalFixture.legacy_persist(c, next)
         end
 
         before = journal()
@@ -236,7 +225,7 @@ defmodule TijaraTides.Infrastructure.Persistence.JournalCompactionTest do
         c.server
       )
 
-    for _ <- 1..7, do: Sql.advance(c.server, 6 * @hour)
+    for _ <- 1..7, do: JournalFixture.legacy_tick(c, 6 * @hour)
     game = :sys.get_state(c.server).game
 
     next =
@@ -273,7 +262,7 @@ defmodule TijaraTides.Infrastructure.Persistence.JournalCompactionTest do
         {"cash_available", -250}
       ])
 
-    Sql.persist(c, next)
+    JournalFixture.legacy_persist(c, next)
     game = :sys.get_state(c.server).game
 
     # An accrual kind carrying a request is a deliberate posting, so it stays verbatim.

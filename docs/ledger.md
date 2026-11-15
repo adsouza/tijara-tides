@@ -28,9 +28,9 @@ Fuel reservations move money between two asset accounts; they are not expenses.
 Company `cash_cents` includes both available and reserved cash. Paying existing
 arrears reduces cash and payables without charging the expense a second time.
 Inventory stays an asset until sold or spoiled. Fleet book value is stored per
-ship and initially equals its class purchase price; depreciation remains future
-work. Sale handling is expensed separately even though the UI reports net
-proceeds.
+ship and initially equals its class purchase price; ships then depreciate, and
+each charge posts as `ship_depreciation`. Sale handling is expensed separately
+even though the UI reports net proceeds.
 
 ## Posting and recovery
 
@@ -47,12 +47,27 @@ to journal history and additions to sealed journals. Corrections are new
 compensating entries. Ledger totals cannot be edited directly; the posting
 trigger maintains them.
 
+Ticks still charge depreciation, operating costs, loan interest and warehouse
+rent every time, but their journal posting is batched. Persistence sums each
+request-less event of those kinds into `game_journal_accruals`, one row per
+company, world day, kind, ship, good and account, instead of writing a journal
+transaction per event per tick. A world day is the world clock divided by
+86,400,000 ms. The first commit that writes buffered accruals in a later day
+posts every earlier day as one sealed journal transaction per group and deletes
+those buffer rows. Commits without buffered accruals, such as player commands,
+never close a day, and a posting that carries a request ID is never buffered.
+Per-account totals are unchanged; the stored balances simply receive an accrual
+when its day closes rather than when it is charged.
+
 After posting, persistence reconciles available plus reserved cash, reservations,
 unpaid costs, profit, cargo book value, and fleet book value against current game
-records. It checks materialized totals, so ordinary ticks do not rescan all past
-entries. Startup separately audits those totals against journal history before
-claiming readiness. Pending domain events are cleared after successful commit;
-the world process does not retain the full financial history.
+records. It checks stored balances plus the buffer, since an open day's accruals
+are not yet in the balances, so ordinary ticks do not rescan all past entries.
+Claims and reloads run the same check on current balances without reading
+history. Only the explicit full audit compares journal history with stored
+balances, and it then runs that check too. Pending domain events are cleared
+after successful commit; the world process does not retain the full financial
+history.
 
 Existing companies receive opening entries at migration. Opening profit preserves
 the existing trading result; the remaining net assets are balanced against
@@ -92,6 +107,17 @@ FROM game_journal_transactions t
 JOIN game_journal_entries e ON e.transaction_id = t.id
 WHERE t.world_id = 'ocean' AND t.company_id = '<company-id>'
 ORDER BY t.id, e.position;
+```
+
+Buffered accruals reach the journal when a later commit in the same world writes
+accruals in a later world day. Until then, their buffer rows can be read the
+same way:
+
+```sql
+SELECT company_id, day, kind, ship_id, good_id, account_code, amount_cents
+FROM game_journal_accruals
+WHERE world_id = 'ocean' AND company_id = '<company-id>'
+ORDER BY day, kind, ship_id, good_id, account_code;
 ```
 
 Stop the game owner before maintenance edits and restart it afterward. Financial

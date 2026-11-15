@@ -11,9 +11,8 @@ defmodule TijaraTides.Infrastructure.Persistence.CommitBudgetTest do
   # defect no assertion about behaviour can see, because the behaviour stays correct.
   @event [:tijara_tides, :infrastructure, :persistence, :repo, :query]
 
-  # Known exceptions, each one statement per row today. Batching them is tracked as its own
-  # work; deleting an entry here is what tightens this test once that lands.
-  @unbatched ["SELECT post_game_journal"]
+  # Request-less accruals go to the buffer in one statement per commit that has any.
+  @accrual_write "SELECT post_game_accruals"
 
   # Bind parameters are capped per statement, so a batch may legitimately be chunked. No
   # commit in this test comes near that cap.
@@ -36,7 +35,8 @@ defmodule TijaraTides.Infrastructure.Persistence.CommitBudgetTest do
     :ok
   end
 
-  defp start_world do
+  # An owner with a signed-in account and no company yet.
+  defp start_owner do
     id = Ecto.UUID.generate()
 
     server =
@@ -49,6 +49,11 @@ defmodule TijaraTides.Infrastructure.Persistence.CommitBudgetTest do
 
     {:ok, code} = GameServer.seed(server)
     {:ok, %{"session" => token}} = GameServer.redeem(code, server)
+    {server, token}
+  end
+
+  defp start_world do
+    {server, token} = start_owner()
 
     {:ok, _} =
       CompanyFixture.command(
@@ -121,12 +126,35 @@ defmodule TijaraTides.Infrastructure.Persistence.CommitBudgetTest do
     # here too and not only in the parent rows.
     world = laden(2)
     counts = tally(fn -> tick(world.server) end)
-
-    repeated =
-      counts
-      |> Enum.reject(fn {shape, _} -> Enum.any?(@unbatched, &String.starts_with?(shape, &1)) end)
-      |> Enum.filter(fn {_, count} -> count > @allowance end)
-
+    repeated = Enum.filter(counts, fn {_, count} -> count > @allowance end)
     assert repeated == [], "these statements repeat per row: #{inspect(repeated, pretty: true)}"
+    assert accrual_writes(counts) == 1
   end
+
+  test "a command writes no buffered accruals" do
+    world = start_world()
+    counts = tally(fn -> assert {:ok, _} = buy(world, "budget-buy") end)
+    assert committed?(counts)
+    assert accrual_writes(counts) == 0
+  end
+
+  test "a world without a company ticks without writing buffered accruals" do
+    {server, token} = start_owner()
+    :ok = GameServer.connect(token, server)
+    counts = tally(fn -> tick(server) end)
+    assert committed?(counts)
+    assert accrual_writes(counts) == 0
+  end
+
+  defp accrual_writes(counts) do
+    for {shape, count} <- counts, String.starts_with?(shape, @accrual_write), reduce: 0 do
+      total -> total + count
+    end
+  end
+
+  defp committed?(counts),
+    do:
+      Enum.any?(counts, fn {shape, _} ->
+        String.starts_with?(shape, "UPDATE game_worlds SET clock_ms")
+      end)
 end

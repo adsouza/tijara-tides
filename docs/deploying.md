@@ -132,8 +132,11 @@ The explicit maintenance command remains available:
 ```
 
 Do not roll back to an image that predates an applied migration. Startup rejects
-such a rollback because the old code may be incompatible with the schema.
-Never put database credentials into image build arguments.
+such a rollback because the old code may be incompatible with the schema. A
+migration that supports rolling back documents its own runbook, which rolls the
+schema back before the older image is deployed; the first is the [journal
+accrual buffer](database.md#journal-accrual-buffer). Never put database
+credentials into image build arguments.
 
 The image also disables Erlang distribution by default. Live-node invitation
 seeding via RPC requires enabling local node distribution before startup; see

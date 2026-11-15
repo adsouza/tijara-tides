@@ -41,6 +41,44 @@ defmodule TijaraTides.Release do
     end)
   end
 
+  @doc """
+  Roll back the latest applied migration, with the normal server stopped.
+
+  Only the latest applied migration may be rolled back, and the call raises unless
+  Ecto reports rolling back exactly that version. The migration's `down` takes
+  the claim lock and fences every running owner itself, inside its own transaction.
+  This function must not hold `SchemaMaintenance.with_lock`: Ecto runs each migration
+  on another connection, whose advisory lock on the same key would wait forever.
+  """
+  def rollback(version) when is_integer(version) do
+    with_repo("Migration rollback", fn repo -> rollback_repo(repo, version) end)
+  end
+
+  @doc false
+  def rollback_repo(
+        repo,
+        version,
+        source \\ Application.app_dir(:tijara_tides, "priv/repo/migrations")
+      ) do
+    :ok = TijaraTides.Release.DatabaseWait.await(repo)
+    latest = repo |> Ecto.Migrator.migrated_versions() |> Enum.max(fn -> nil end)
+
+    if is_nil(latest), do: raise("No applied migrations to roll back")
+
+    if version != latest,
+      do: raise("Only the latest applied migration can be rolled back; latest is #{latest}")
+
+    # Ecto skips an applied version whose file the source lacks and returns [].
+    case Ecto.Migrator.run(repo, source, :down, to: version) do
+      [^version] = rolled ->
+        IO.puts("Rolled back migration #{version}.")
+        rolled
+
+      _ ->
+        raise "Migration #{version} was not rolled back"
+    end
+  end
+
   def check_database do
     with_repo("Connectivity check", fn repo ->
       %{rows: [[1]]} = Ecto.Adapters.SQL.query!(repo, "SELECT 1", [], log: false)

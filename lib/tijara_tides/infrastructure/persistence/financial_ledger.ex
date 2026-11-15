@@ -1,5 +1,10 @@
 defmodule TijaraTides.Infrastructure.Persistence.FinancialLedger do
-  @moduledoc "Atomic posting and reconciliation; journal history stays in PostgreSQL, not world memory."
+  @moduledoc """
+  Atomic posting and reconciliation; journal history stays in PostgreSQL, not world
+  memory. Request-less accruals go through `AccrualBuffer` and reach the journal once
+  per world day, so the ledger position is stored balances plus that buffer.
+  """
+  alias TijaraTides.Infrastructure.Persistence.AccrualBuffer
 
   # The SQL form of Warehouse.covered_until/1: a prepaid next term backs an auction
   # before it starts. Keep the two in step.
@@ -57,9 +62,16 @@ defmodule TijaraTides.Infrastructure.Persistence.FinancialLedger do
   end
 
   def post(repo, world, before, after_state, receipt) do
-    for event <- pending(before, after_state, :journal) do
+    request = if receipt, do: elem(receipt, 1)
+
+    {buffered, direct} =
+      pending(before, after_state, :journal)
+      |> Enum.split_with(&AccrualBuffer.buffered?(&1, request))
+
+    AccrualBuffer.write(repo, world, buffered, after_state.clock_ms, after_state.revision)
+
+    for event <- direct do
       {accounts, amounts} = Enum.unzip(event.entries)
-      request = if receipt, do: elem(receipt, 1)
 
       repo.query!("SELECT post_game_journal($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)", [
         world,
@@ -77,7 +89,8 @@ defmodule TijaraTides.Infrastructure.Persistence.FinancialLedger do
   end
 
   def verify(repo, world, companies \\ nil, opts \\ []) do
-    # Bounded by company/account count, rather than the growing journal history.
+    # Bounded by company/account count, rather than the growing journal history. Buffered
+    # accruals have not reached stored balances yet, so they are counted alongside them.
     rows =
       repo.query!(
         """
@@ -93,7 +106,7 @@ defmodule TijaraTides.Infrastructure.Persistence.FinancialLedger do
            coalesce(sum(balance_cents) FILTER(WHERE account_code='guarantee_escrow'),0) AS guarantees,
            -coalesce(sum(balance_cents) FILTER(WHERE account_code='loan_principal'),0) AS debt,
            -coalesce(sum(balance_cents) FILTER(WHERE account_code='loan_interest'),0) AS interest
-          FROM game_ledger_balances b JOIN game_ledger_accounts a ON a.code=b.account_code WHERE b.world_id=c.world_id AND b.company_id=c.id
+          FROM (SELECT account_code,balance_cents FROM game_ledger_balances WHERE world_id=c.world_id AND company_id=c.id UNION ALL SELECT account_code,amount_cents FROM game_journal_accruals WHERE world_id=c.world_id AND company_id=c.id) b JOIN game_ledger_accounts a ON a.code=b.account_code
         ) b ON true
         WHERE c.world_id=$1 AND ($2::text[] IS NULL OR c.id=ANY($2::text[])) AND (c.cash_cents<>b.cash OR c.reserved_cents<>b.reserved OR c.unpaid_cents<>b.unpaid OR c.profit_cents<>b.profit
          OR b.guarantees<>(SELECT coalesce(sum(amount),0) FROM game_guarantees g WHERE g.world_id=c.world_id AND g.company_id=c.id AND g.status='pledged')

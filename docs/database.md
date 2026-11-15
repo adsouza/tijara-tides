@@ -253,6 +253,7 @@ between those maps and SQL rows.
 | `game_loans`, `game_loan_installments`, `game_operating_bills` | Loan terms, accrual and repayment state; due installments; unpaid operating costs. |
 | `game_guarantees`, `game_bankruptcy_events` | Sponsor guarantees and their status; bankruptcy history and restart cooldowns. |
 | `game_journal_transactions`, `game_journal_entries` | Append-only financial events and balanced debit/credit lines; see [journal compaction](#journal-compaction). |
+| `game_journal_accruals` | Request-less accruals summed per company, world day, kind, ship, good and account. A day's rows stay until a later commit in that world writes accruals in a later world day, which posts them to the journal; see [journal accrual buffer](#journal-accrual-buffer). |
 | `game_ledger_accounts`, `game_ledger_balances` | Chart of accounts and totals maintained by posted journal entries. |
 | `game_reporting_accounts`, `game_financial_reports` | Capital tracking and quarter/year result summaries; see [financial reporting storage](#financial-reporting-storage). |
 | `game_ships`, `game_ship_identities` | Company, class, port, status, voyage, fuel, berth, book value, pending trade, handling and piracy state; stable ship IDs that outlive the ship row for journal references. |
@@ -440,18 +441,24 @@ operator accounts by older releases, including during startup.
 ### Full ledger audit
 
 Journal posting maintains stored ledger balances in the same transaction as each
-sealed posting. They already provide current totals; startup does not need to
-create another snapshot or advance a journal checkpoint. A separate incremental
-historical audit would need a trusted baseline and a committed transaction
-boundary that cannot skip an earlier allocated journal ID committed later.
+sealed posting. They already provide current totals, together with the accruals
+still in the buffer; startup does not need to create another snapshot or advance
+a journal checkpoint. A separate incremental historical audit would need a
+trusted baseline and a committed transaction boundary that cannot skip an
+earlier allocated journal ID committed later.
 
 Run the explicit full-history audit after accounting migrations or database
-restores, before accepting them for service, or when investigating a discrepancy.
-It compares all journal history with stored totals and reconciles current state
-for every world in one read-only, repeatable-read snapshot. Its 120-second budget
-is separate from ordinary gameplay calls. Failure exits with an error; no balances
-are repaired, ownership epoch claimed or game data changed. It can run alongside
-the server without fencing it. Ordinary startup and migrations do not invoke it.
+restores, before accepting them for service, or when investigating a
+discrepancy. It compares all journal history with stored totals, then reconciles
+current state against stored totals plus the accrual buffer, for every world in
+one read-only, repeatable-read snapshot. Its 120-second budget is separate from
+ordinary gameplay calls. Failure exits with an error; no balances are repaired,
+ownership epoch claimed or game data changed. It can run alongside the server
+without fencing it. Ordinary startup and migrations do not invoke it. Run it
+from a checkout of the deployed commit: from a checkout older than the [accrual
+buffer](#journal-accrual-buffer), the audit ignores the buffer and falsely
+reports "Company balances do not reconcile with journal" whenever ships exist,
+and a newer checkout fails on a database without the buffer's table.
 
 Use the same intended database configuration as other maintenance commands:
 
@@ -475,13 +482,15 @@ bin/tijara_tides eval 'TijaraTides.Release.audit_ledger()'
 
 ### Journal compaction
 
-Ticks post depreciation, operating costs, loan interest and warehouse rent for
-every ship, loan and lease, roughly every three seconds of active world time.
-These accruals carry no request ID and dominate the journal: on 15 November 2026
-they were 1,477,616 of 1,478,310 transactions and nearly all of an 866 MB Neon
-database, growing about 20 MB per active hour with 15 ships. Nothing at runtime
-reads journal history; stored balances provide current totals, and only the
-[full ledger audit](#full-ledger-audit) sums the history.
+Ticks used to post depreciation, operating costs, loan interest and warehouse
+rent for every ship, loan and lease as a journal transaction roughly every three
+seconds of active world time. These accruals carry no request ID and dominated
+the journal: on 15 November 2026 they were 1,477,616 of 1,478,310 transactions,
+91.5% of an 843 MB journal in an 866 MB Neon database, growing about 20 MB per
+active hour with 15 ships. Nothing at runtime reads journal history; stored
+balances provide current totals, and only the [full ledger
+audit](#full-ledger-audit) sums the history. The [accrual
+buffer](#journal-accrual-buffer) now posts them once per day.
 
 Compaction replaces each company's request-less `ship_depreciation`,
 `operations`, `loan_interest` and `warehouse_rent` postings with one sealed
@@ -507,8 +516,10 @@ MVCC-safe: an audit whose snapshot predates the commit would read the rewritten
 tables as empty and report a mismatch, so never run the two at the same time.
 
 Without `--apply` the whole rewrite, audit included, runs and is rolled back.
-Render Free has no shell, so run it from a checkout with the intended
-`DATABASE_URL`:
+Like the audit, compaction must run from a checkout of the deployed commit,
+because it runs the [full ledger audit](#full-ledger-audit), which fails from a
+checkout on the other side of the accrual buffer. Render Free has no shell, so
+run it from a checkout with the intended `DATABASE_URL`:
 
 1. Suspend the Render service. A running owner would wait on the world row the
    fence locks, and its commits would time out; once fenced, it stays
@@ -538,8 +549,12 @@ nearly match mean the rewrite committed. On a local copy of the
 seconds, most of it aggregating every accrual line; the transaction budget is
 ten minutes. The release equivalent is `bin/tijara_tides eval
 'TijaraTides.Release.compact_journal(apply: true)'`, with the normal server
-stopped. Compaction treats the storage symptom only: the tick still posts every
-accrual, so the journal grows back at the same rate.
+stopped. Since the accrual buffer, new accruals arrive as one sealed transaction
+per group per world day, the shape compaction produces, so compaction mainly
+applies to history written before it. It leaves the buffer alone and changes
+nothing on a day only the buffer posted. It merges only a day that holds more
+than one posting per group: the deploy day, whose per-tick rows precede the
+buffer's posting, or a day posted again after a rollback and re-migration.
 
 ## Email delivery and identity storage
 
@@ -870,3 +885,42 @@ margin when a manual trade must queue; existing accounts start that way. The
 account codec writes both fields on every row and the row binder requires both
 keys, so an incomplete row is refused before SQL rather than clearing a saved
 default. A queued trade and a default saved with it commit in one transaction.
+
+### Journal accrual buffer
+
+Migration `20261115000000_add_journal_accrual_buffer.exs` adds
+`game_journal_accruals` and two functions. It needs PostgreSQL 15 or later, for
+the table's `UNIQUE NULLS NOT DISTINCT` key; production Neon and local tests run
+18, and CI runs 16. That key covers nullable columns and the table has no
+primary key, so its replica identity is `FULL`: a publication can then log its
+updates and deletes instead of refusing them.
+
+`post_game_accruals` upserts one commit's request-less accrual lines, summed per
+company, world day, kind, ship, good and account, and closes every day before
+the commit's. It computes each line's day from the line's clock, and the
+commit's day from the commit clock, using the day length that `AccrualBuffer`
+passes. `close_game_accruals` posts each buffered group of the world from an
+earlier day as one sealed journal transaction through `post_game_journal`, then
+deletes those rows. The charge itself still happens every tick; only its journal
+posting is batched, which stops the journal growing by about 20 MB per active
+hour. Company fields are reconciled against stored balances plus the buffer.
+
+The migration needs no backfill. Its `down` fences every running owner, posts
+every buffered day into the journal, so the older audit that does not read the
+buffer still reconciles, and drops the functions and table. Only the latest
+applied migration can be rolled back. The rollback script raises, changing
+nothing, for any other version or when the checkout lacks the migration's file.
+An older release refuses to migrate a database that contains this migration
+("Database contains migrations absent from this release", from
+`Release.migrate_repo`), so it cannot start until the rollback has run. To roll
+back:
+
+1. Suspend the Render service.
+2. From a checkout of the new code with the intended `DATABASE_URL`, run
+   `mix run --no-start scripts/rollback-migration.exs -- 20261115000000`.
+3. Deploy the older release.
+4. Resume the service.
+
+Run maintenance from a checkout of the deployed commit: the new code for this
+rollback, as step 2 says, and the older release's commit for any audit or
+compaction afterwards, because the new code reads the dropped table.

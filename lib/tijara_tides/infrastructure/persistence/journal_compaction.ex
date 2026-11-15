@@ -7,22 +7,19 @@ defmodule TijaraTides.Infrastructure.Persistence.JournalCompaction do
   per-account sums. Every other posting is kept verbatim, so per-account totals are
   unchanged. Stored balances are never touched, so the full audit after the rewrite,
   inside the same transaction, also refuses a history that already disagreed. Any
-  mismatch rolls everything back, and a dry run always rolls back.
+  mismatch rolls everything back, and a dry run always rolls back. Since the
+  `AccrualBuffer` posts each group once per day in this same shape, compaction mainly
+  rewrites history written before it, and it leaves the buffer alone.
   """
-  alias TijaraTides.Infrastructure.Persistence.{FinancialLedger, SchemaMaintenance}
-
-  # Ticks post these without a request ID; a request marks a deliberate posting.
-  @accruals ~w(ship_depreciation operations loan_interest warehouse_rent)
-  @bucket_ms 86_400_000
-  # Report periods start at multiples of a quarter, so a daily rollup never spans one.
-  if rem(TijaraTides.Domain.Reporting.duration("quarter"), @bucket_ms) != 0,
-    do: raise(CompileError, description: "Journal rollup days must divide report periods")
+  alias TijaraTides.Infrastructure.Persistence.{AccrualBuffer, FinancialLedger, SchemaMaintenance}
 
   # History is aggregated in full; give maintenance its own budget, as the audit does.
   @budget 600_000
-  # Compile-time literals: CREATE TABLE AS takes no bind parameters.
-  @compactable "kind IN (#{Enum.map_join(@accruals, ",", &"'#{&1}'")}) AND request_id IS NULL"
-  @group "world_id,company_id,kind,ship_id,good_id,clock_ms/#{@bucket_ms}"
+  # Compile-time literals: CREATE TABLE AS takes no bind parameters. The buffered kinds
+  # and day are the buffer's own, so a closed day is already one rollup.
+  @compactable "kind IN (#{Enum.map_join(AccrualBuffer.kinds(), ",", &"'#{&1}'")}) AND request_id IS NULL"
+  @day "clock_ms/#{AccrualBuffer.day_ms()}"
+  @group "world_id,company_id,kind,ship_id,good_id,#{@day}"
   @same_group "l.world_id=r.world_id AND l.company_id=r.company_id AND l.kind=r.kind AND l.ship_id IS NOT DISTINCT FROM r.ship_id AND l.good_id IS NOT DISTINCT FROM r.good_id AND l.day=r.day"
 
   def run(repo, opts \\ []) do
@@ -68,14 +65,14 @@ defmodule TijaraTides.Infrastructure.Persistence.JournalCompaction do
 
     run.("""
     CREATE TEMP TABLE journal_rollups ON COMMIT DROP AS
-    SELECT max(id) AS id,world_id,company_id,kind,ship_id,good_id,clock_ms/#{@bucket_ms} AS day,
+    SELECT max(id) AS id,world_id,company_id,kind,ship_id,good_id,#{@day} AS day,
      max(clock_ms) AS clock_ms,max(world_revision) AS world_revision
     FROM game_journal_transactions WHERE #{@compactable} GROUP BY #{@group}
     """)
 
     run.("""
     CREATE TEMP TABLE journal_rollup_lines ON COMMIT DROP AS
-    SELECT world_id,company_id,kind,ship_id,good_id,clock_ms/#{@bucket_ms} AS day,account_code,
+    SELECT world_id,company_id,kind,ship_id,good_id,#{@day} AS day,account_code,
      sum(amount_cents)::bigint AS amount_cents
     FROM game_journal_transactions t JOIN game_journal_entries e ON e.transaction_id=t.id
     WHERE #{@compactable} GROUP BY #{@group},account_code HAVING sum(amount_cents)<>0

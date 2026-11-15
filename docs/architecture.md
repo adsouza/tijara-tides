@@ -68,10 +68,12 @@ transaction persists these, verifies ledger reconciliation, and writes the
 receipt. Pending events are cleared after commit; historical journals and lot
 lineage stay in PostgreSQL rather than accumulating in world-process memory.
 Startup reconciles every company's current assets and obligations against stored
-ledger balances before serving gameplay. These balances are maintained
-atomically by journal posting; startup does not rescan historical entries. Full
-historical comparison is explicit maintenance, as is journal compaction, which
-rolls per-tick accruals into daily rows with unchanged per-account totals. The
+ledger balances plus the accrual buffer before serving gameplay. The balances
+are maintained atomically by journal posting, and request-less accruals are
+summed in `game_journal_accruals` and posted once per world day instead of once
+per tick; startup does not rescan historical entries. Full historical
+comparison is explicit maintenance, as is journal compaction, which rolls older
+per-tick accruals into daily rows with unchanged per-account totals. The
 active identity cache omits expired sessions and completed invitation/email
 history; lifecycle commands restore relevant durable records through the
 command-store port for retries. A superseded process cannot commit. Same-request
@@ -717,13 +719,13 @@ issuing database deletions. World ticks still settle all companies deliberately.
 
 Commit reconciliation covers companies affected by row changes (including former
 and new owners) and pending journal entries. Startup and recovery reloads
-reconcile the entire world's current state against stored ledger balances. Their
-cost follows current holdings and obligations rather than lifetime journal size.
-Historical comparison is available through `Release.audit_ledger/0`, in one
-repeatable-read, read-only transaction with a 120-second maintenance budget. It
-neither claims an epoch nor pauses or writes the world. A concurrent posting
-cannot produce a false disagreement between historical totals and current
-balances in that snapshot.
+reconcile the entire world's current state against stored ledger balances plus
+the accrual buffer. Their cost follows current holdings and obligations rather
+than lifetime journal size. Historical comparison is available through
+`Release.audit_ledger/0`, in one repeatable-read, read-only transaction with a
+120-second maintenance budget. It neither claims an epoch nor pauses or writes
+the world. A concurrent posting cannot produce a false disagreement between
+historical totals and current balances in that snapshot.
 
 Out-of-band current-state corruption is detected by the next affected commit,
 startup, recovery reload or explicit audit. Historical-only damage is detected by
